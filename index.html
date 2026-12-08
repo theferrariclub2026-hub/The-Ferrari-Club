@@ -75,6 +75,28 @@
     const sendTextBtn = document.getElementById('sendTextBtn');
     let micStream = null, voiceRecorder = null, voiceChunks = [], isCallActive = false, firstMsg = true;
 
+    function speakText(text, lang, audioBase64) {
+      if (audioBase64) {
+        const audio = new Audio('data:audio/mp3;base64,' + audioBase64);
+        audio.play().catch(() => speakFallback(text, lang));
+      } else {
+        speakFallback(text, lang);
+      }
+    }
+
+    function speakFallback(text, lang) {
+      const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${lang || 'uz'}&q=${encodeURIComponent(text.slice(0, 180))}`;
+      const audio = new Audio(ttsUrl);
+      audio.play().catch(() => {
+        if ('speechSynthesis' in window) {
+          window.speechSynthesis.cancel();
+          const utter = new SpeechSynthesisUtterance(text);
+          utter.lang = lang === 'bn' ? 'bn-BD' : 'uz-UZ';
+          window.speechSynthesis.speak(utter);
+        }
+      });
+    }
+
     function syncSettings() {
       socket.emit('update-settings', {
         room: document.getElementById('roomCode').value.trim(),
@@ -87,19 +109,16 @@
     document.getElementById('selfTestCheck').onchange = syncSettings;
     socket.on('connect', syncSettings);
 
-    function addChatMessage(title, original, translated, audioBase64) {
+    function addChatMessage(title, original, translated, lang, audioBase64) {
       if (firstMsg) { chatBox.innerHTML = ''; firstMsg = false; }
       const div = document.createElement('div');
       div.className = 'msg';
-      div.innerHTML = `<small>${title}: ${original}</small><strong>${translated}</strong>`;
-      if (audioBase64) {
-        const playBtn = document.createElement('button');
-        playBtn.innerText = '🔊 Play Voice';
-        playBtn.style.cssText = 'padding:5px 10px; margin-top:5px; width:auto; font-size:12px; background:#22c55e; color:white;';
-        playBtn.onclick = () => new Audio('data:audio/mp3;base64,' + audioBase64).play();
-        div.appendChild(document.createElement('br'));
-        div.appendChild(playBtn);
-      }
+      div.innerHTML = `<small>${title}: ${original}</small><strong>${translated}</strong><br>`;
+      const playBtn = document.createElement('button');
+      playBtn.innerText = '🔊 Play Voice';
+      playBtn.style.cssText = 'padding:6px 12px; margin-top:6px; width:auto; font-size:12px; background:#22c55e; color:white; font-weight:bold;';
+      playBtn.onclick = () => speakText(translated, lang, audioBase64);
+      div.appendChild(playBtn);
       chatBox.appendChild(div);
       chatBox.scrollTop = chatBox.scrollHeight;
     }
@@ -189,13 +208,13 @@
 
     socket.on('receive-message', (data) => {
       statusText.innerText = 'Received!';
-      addChatMessage('Received', data.originalText, data.translatedText, data.audioBase64);
-      if (data.audioBase64) new Audio('data:audio/mp3;base64,' + data.audioBase64).play().catch(() => {});
+      addChatMessage('Received', data.originalText, data.translatedText, data.targetLang, data.audioBase64);
+      speakText(data.translatedText, data.targetLang, data.audioBase64);
     });
 
     socket.on('sent-confirm', (data) => {
       statusText.innerText = 'Sent & Translated!';
-      addChatMessage('You Sent', data.originalText, data.translatedText, data.audioBase64);
+      addChatMessage('You Sent', data.originalText, data.translatedText, data.targetLang, data.audioBase64);
     });
 
     socket.on('status-info', (msg) => { statusText.innerText = msg; });
