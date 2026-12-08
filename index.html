@@ -21,7 +21,7 @@
     }
     .card {
       background: #1e293b;
-      padding: 24px;
+      padding: 22px;
       border-radius: 20px;
       width: 100%;
       max-width: 380px;
@@ -34,48 +34,65 @@
       margin: 8px 0;
       border-radius: 12px;
       border: none;
-      font-size: 16px;
+      font-size: 15px;
       box-sizing: border-box;
     }
     select, input { background: #334155; color: white; }
+    .btn-mic { background: #f59e0b; color: #0f172a; font-weight: bold; cursor: pointer; }
     .btn-call { background: #22c55e; color: white; font-weight: bold; cursor: pointer; }
     .btn-end { background: #ef4444; color: white; font-weight: bold; cursor: pointer; display: none; }
     .btn-voice { background: #3b82f6; color: white; font-weight: bold; cursor: pointer; user-select: none; }
     .btn-voice:active { background: #1d4ed8; }
-    .status { font-size: 14px; color: #94a3b8; margin-top: 12px; }
+    .test-box {
+      background: #0f172a;
+      padding: 10px;
+      border-radius: 10px;
+      margin: 8px 0;
+      font-size: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+    .test-box input { width: auto; margin: 0; }
+    .status { font-size: 14px; color: #38bdf8; margin-top: 12px; font-weight: 500; }
   </style>
 </head>
 <body>
   <div class="card">
     <h2>Bangla ↔ Uzbek</h2>
-    <p id="userGreeting">স্বাগতম!</p>
+
+    <button id="enableMicBtn" class="btn-mic">🔓 ১. প্রথমে মাইক্রোফোন চালু করুন</button>
 
     <select id="myLang">
-      <option value="bn">বাংলা (আমি বাংলায় বলব → সে উজবেক শুনবে)</option>
-      <option value="uz">O'zbek (Men o'zbekcha gapiraman → U bengalcha eshitadi)</option>
+      <option value="bn">বাংলা (আমি বাংলায় বলব → উজবেক হবে)</option>
+      <option value="uz">O'zbek (Men o'zbekcha gapiraman → Bengalcha)</option>
     </select>
 
-    <input type="text" id="roomCode" value="love-room-1" placeholder="রুম কোড (দুজনের একই হতে হবে)" />
+    <input type="text" id="roomCode" value="love-room-1" placeholder="রুম কোড" />
+
+    <div class="test-box">
+      <input type="checkbox" id="selfTestCheck" checked />
+      <label for="selfTestCheck">🧪 নিজে টেস্ট করুন (অনুবাদ নিজের ফোনে শুনুন)</label>
+    </div>
 
     <button id="startCallBtn" class="btn-call">📞 লাইভ অডিও কল শুরু করুন</button>
     <button id="endCallBtn" class="btn-end">❌ কল কাটুন</button>
 
-    <hr style="border-color: #334155; margin: 16px 0;">
+    <hr style="border-color: #334155; margin: 14px 0;">
 
     <button id="voiceMsgBtn" class="btn-voice">🎙️ চেপে ধরে ভয়েস মেসেজ পাঠান</button>
 
-    <div class="status" id="statusText">সংযোগের জন্য প্রস্তুত</div>
+    <div class="status" id="statusText">ওপরের হলুদ বাটনে চাপ দিয়ে মাইক্রোফোন Allow করুন</div>
   </div>
 
   <script>
     const tg = window.Telegram.WebApp;
     tg.expand();
-    if (tg.initDataUnsafe?.user?.first_name) {
-      document.getElementById('userGreeting').innerText = "হ্যালো, " + tg.initDataUnsafe.user.first_name + "!";
-    }
 
     const socket = io();
     const statusText = document.getElementById('statusText');
+    const enableMicBtn = document.getElementById('enableMicBtn');
     const startCallBtn = document.getElementById('startCallBtn');
     const endCallBtn = document.getElementById('endCallBtn');
     const voiceMsgBtn = document.getElementById('voiceMsgBtn');
@@ -85,90 +102,100 @@
     const audioQueue = [];
     let isPlaying = false;
 
+    // ১. আলাদাভাবে মাইক্রোফোন পারমিশন ও স্ট্রিম চালু রাখা
+    enableMicBtn.onclick = async () => {
+      try {
+        if (!micStream) {
+          micStream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+          });
+          audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+          const source = audioCtx.createMediaStreamSource(micStream);
+          processor = audioCtx.createScriptProcessor(4096, 1, 1);
+
+          processor.onaudioprocess = (e) => {
+            if (!activeMode) return;
+            const floatData = e.inputBuffer.getChannelData(0);
+            const pcm16 = new Int16Array(floatData.length);
+            for (let i = 0; i < floatData.length; i++) {
+              const s = Math.max(-1, Math.min(1, floatData[i]));
+              pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+            }
+            const bytes = new Uint8Array(pcm16.buffer);
+            let binary = '';
+            for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+            socket.emit('pcm-chunk', { pcmBase64: btoa(binary), mode: activeMode });
+          };
+
+          source.connect(processor);
+          processor.connect(audioCtx.destination);
+        }
+        if (audioCtx.state === 'suspended') await audioCtx.resume();
+        enableMicBtn.style.background = '#10b981';
+        enableMicBtn.style.color = 'white';
+        enableMicBtn.innerText = '✅ মাইক্রোফোন চালু আছে!';
+        statusText.innerText = 'এখন নিচের বাটন চেপে কথা বলুন';
+      } catch (err) {
+        statusText.innerText = '❌ মাইক্রোফোন ব্লক করা! ওপরের ⋮ মেনু থেকে Open in Chrome দিন';
+      }
+    };
+
     function connectSession() {
       const room = document.getElementById('roomCode').value.trim();
       const myLang = document.getElementById('myLang').value;
       const targetLang = myLang === 'bn' ? 'uz' : 'bn';
-      socket.emit('join-room', { room, targetLang });
-    }
-
-    async function startMicStreaming(mode) {
-      connectSession();
-      activeMode = mode;
-      micStream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-      });
-      audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
-      const source = audioCtx.createMediaStreamSource(micStream);
-      processor = audioCtx.createScriptProcessor(4096, 1, 1);
-
-      processor.onaudioprocess = (e) => {
-        if (!activeMode) return;
-        const floatData = e.inputBuffer.getChannelData(0);
-        const pcm16 = new Int16Array(floatData.length);
-        for (let i = 0; i < floatData.length; i++) {
-          const s = Math.max(-1, Math.min(1, floatData[i]));
-          pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
-        }
-        const bytes = new Uint8Array(pcm16.buffer);
-        let binary = '';
-        for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
-        socket.emit('pcm-chunk', { pcmBase64: btoa(binary), mode: activeMode });
-      };
-
-      source.connect(processor);
-      processor.connect(audioCtx.destination);
-    }
-
-    function stopMicStreaming(flush = false) {
-      activeMode = null;
-      if (processor) processor.disconnect();
-      if (audioCtx) audioCtx.close();
-      if (micStream) micStream.getTracks().forEach(t => t.stop());
-      if (flush) socket.emit('flush-voice');
+      const selfTest = document.getElementById('selfTestCheck').checked;
+      socket.emit('join-room', { room, targetLang, selfTest });
     }
 
     startCallBtn.onclick = async () => {
-      await startMicStreaming('call');
+      if (!micStream) await enableMicBtn.onclick();
+      connectSession();
+      activeMode = 'call';
       startCallBtn.style.display = 'none';
       endCallBtn.style.display = 'block';
-      statusText.innerText = "🔴 লাইভ কল চলছে... কথা বলুন";
+      statusText.innerText = '🔴 লাইভ কল চলছে... কথা বলুন';
     };
 
     endCallBtn.onclick = () => {
-      stopMicStreaming(false);
+      activeMode = null;
       startCallBtn.style.display = 'block';
       endCallBtn.style.display = 'none';
-      statusText.innerText = "কল শেষ হয়েছে";
+      statusText.innerText = 'কল শেষ হয়েছে';
     };
 
-    voiceMsgBtn.addEventListener('mousedown', async () => {
-      await startMicStreaming('voice_msg');
-      statusText.innerText = "🎙️ ভয়েস রেকর্ড হচ্ছে... ছেড়ে দিলে পাঠাবে";
-    });
-    voiceMsgBtn.addEventListener('mouseup', () => {
-      stopMicStreaming(true);
-      statusText.innerText = "⏳ অনুবাদ করে পাঠানো হচ্ছে...";
-    });
-    voiceMsgBtn.addEventListener('touchstart', async (e) => {
-      e.preventDefault();
-      await startMicStreaming('voice_msg');
-      statusText.innerText = "🎙️ ভয়েস রেকর্ড হচ্ছে... ছেড়ে দিলে পাঠাবে";
-    });
-    voiceMsgBtn.addEventListener('touchend', (e) => {
-      e.preventDefault();
-      stopMicStreaming(true);
-      statusText.innerText = "⏳ অনুবাদ করে পাঠানো হচ্ছে...";
-    });
+    function startVoice() {
+      if (!micStream) {
+        statusText.innerText = '⚠️ আগে ওপরের হলুদ বাটনে চাপ দিয়ে মাইক্রোফোন চালু করুন!';
+        return;
+      }
+      connectSession();
+      activeMode = 'voice_msg';
+      statusText.innerText = '🎙️ রেকর্ড হচ্ছে... কথা বলে ছেড়ে দিন';
+    }
+
+    function stopVoice() {
+      if (activeMode === 'voice_msg') {
+        activeMode = null;
+        socket.emit('flush-voice');
+        statusText.innerText = '⏳ অনুবাদ হচ্ছে...';
+      }
+    }
+
+    voiceMsgBtn.addEventListener('mousedown', startVoice);
+    voiceMsgBtn.addEventListener('mouseup', stopVoice);
+    voiceMsgBtn.addEventListener('touchstart', (e) => { e.preventDefault(); startVoice(); });
+    voiceMsgBtn.addEventListener('touchend', (e) => { e.preventDefault(); stopVoice(); });
 
     function playNextAudio() {
       if (isPlaying || audioQueue.length === 0) return;
       isPlaying = true;
       const item = audioQueue.shift();
-      statusText.innerText = item.mode === 'voice_msg' ? "📩 নতুন ভয়েস মেসেজ বাজছে..." : "🔊 অপর পাশ থেকে কথা বলছে...";
-      const audio = new Audio("data:audio/wav;base64," + item.audioBase64);
+      statusText.innerText = '🔊 অনুবাদ করা ভয়েস বাজছে...';
+      const audio = new Audio('data:audio/wav;base64,' + item.audioBase64);
       audio.onended = () => {
         isPlaying = false;
+        statusText.innerText = '✅ অনুবাদ সম্পন্ন!';
         playNextAudio();
       };
       audio.play().catch(() => { isPlaying = false; });
@@ -177,6 +204,10 @@
     socket.on('translated-audio', (data) => {
       audioQueue.push(data);
       playNextAudio();
+    });
+
+    socket.on('status-error', (msg) => {
+      statusText.innerText = msg;
     });
   </script>
 </body>
