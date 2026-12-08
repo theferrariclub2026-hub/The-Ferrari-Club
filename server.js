@@ -1,127 +1,185 @@
 const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
-const WebSocket = require('ws');
 const path = require('path');
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server);
+const io = new Server(server, { maxHttpBufferSize: 1e7 });
 
 const API_KEY = process.env.GEMINI_API_KEY;
-const GEMINI_WS_URL = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${API_KEY}`;
+const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${API_KEY}`;
 
 app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'index.html'));
 });
 
-function pcmToWavBase64(pcmBuffers, sampleRate = 24000) {
-  const pcmData = Buffer.concat(pcmBuffers);
-  const header = Buffer.alloc(44);
-  header.write('RIFF', 0);
-  header.writeUInt32LE(36 + pcmData.length, 4);
-  header.write('WAVE', 8);
-  header.write('fmt ', 12);
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20);
-  header.writeUInt16LE(1, 22);
-  header.writeUInt32LE(sampleRate, 24);
-  header.writeUInt32LE(sampleRate * 2, 28);
-  header.writeUInt16LE(2, 32);
-  header.writeUInt16LE(16, 34);
-  header.write('data', 36);
-  header.writeUInt32LE(pcmData.length, 40);
-  return Buffer.concat([header, pcmData]).toString('base64');
+function getLangName(code) {
+  return code === 'uz' ? 'Uzbek' : 'Bengali';
+}
+
+// টেক্সট অনুবাদ
+async function translateText(text, sourceLang, targetLang) {
+  const srcName = getLangName(sourceLang);
+  const tgtName = getLangName(targetLang);
+
+  const res = await fetch(GEMINI_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{
+        parts: [{
+          text: `Translate the following ${srcName} message into natural, conversational ${tgtName}. Return ONLY the ${tgtName} translation, nothing else:\n\n${text}`
+        }]
+      }]
+    })
+  });
+
+  const data = await res.json();
+  if (data.error) throw new Error(data.error.message);
+  return data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
+}
+
+// ভয়েস অডিও থেকে অনুবাদ
+async function translateAudio(audioBase64, mimeType, sourceLang, targetLang) {
+  const srcName = getLangName(sourceLang);
+  const tgtName = getLangName(targetLang);
+
+  const res = await fetch(GEMINI_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{
+        parts: [
+          {
+            text: `Listen to this ${srcName} audio. If it is silent, noise, or no clear words are spoken, reply ONLY with the word SILENT. Otherwise, translate what was spoken directly into natural ${tgtName}. Return ONLY the ${tgtName} translation text, nothing else.`
+          },
+          {
+            inlineData: {
+              mimeType: mimeType || 'audio/webm',
+              data: audioBase64
+            }
+          }
+        ]
+      }]
+    })
+  });
+
+  const data = await res.json();
+  if (data.error) throw new Error(data.error.message);
+  return data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
+}
+
+// অনুবাদ করা টেক্সটকে ভয়েসে (MP3) রূপান্তর
+async function textToSpeechBase64(text, lang) {
+  try {
+    const cleanText = text.replace(/[*_#`]/g, '').trim();
+    if (!cleanText) return null;
+
+    const chunks = [];
+    let remaining = cleanText;
+    while (remaining.length > 0) {
+      if (remaining.length <= 180) {
+        chunks.push(remaining);
+        break;
+      }
+      let idx = remaining.lastIndexOf(' ', 180);
+      if (idx <= 0) idx = 180;
+      chunks.push(remaining.slice(0, idx));
+      remaining = remaining.slice(idx).trim();
+    }
+
+    const buffers = [];
+    for (const chunk of chunks) {
+      const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(chunk)}&tl=${lang}&client=tw-ob`;
+      const response = await fetch(ttsUrl, {
+        headers: { 'User-Agent': 'Mozilla/5.0' }
+      });
+      if (response.ok) {
+        const arrayBuf = await response.arrayBuffer();
+        buffers.push(Buffer.from(arrayBuf));
+      }
+    }
+    if (buffers.length === 0) return null;
+    return Buffer.concat(buffers).toString('base64');
+  } catch (e) {
+    console.error('TTS error:', e.message);
+    return null;
+  }
 }
 
 io.on('connection', (socket) => {
-  let geminiWs = null;
-  let currentRoom = null;
-  let currentMode = 'call';
-  let isSelfTest = false;
-  let audioOutChunks = [];
-  let pendingChunks = [];
+  socket.data.room = 'love-room-1';
+  socket.data.myLang = 'bn';
+  socket.data.selfTest = true;
+  socket.join('love-room-1');
 
-  function sendPcmToGemini(pcmBase64) {
-    geminiWs.send(JSON.stringify({
-      realtimeInput: {
-        mediaChunks: [{ mimeType: 'audio/pcm;rate=16000', data: pcmBase64 }]
-      }
-    }));
-  }
-
-  socket.on('join-room', ({ room, targetLang, selfTest }) => {
-    currentRoom = room;
-    isSelfTest = !!selfTest;
-    socket.join(room);
-
-    if (geminiWs) geminiWs.close();
-    pendingChunks = [];
-    audioOutChunks = [];
-
-    geminiWs = new WebSocket(GEMINI_WS_URL);
-
-    geminiWs.on('open', () => {
-      geminiWs.send(JSON.stringify({
-        setup: {
-          model: 'models/gemini-4-live-translate',
-          generationConfig: { responseModalities: ['AUDIO'] },
-          targetLanguageCode: targetLang
-        }
-      }));
-      while (pendingChunks.length > 0) {
-        sendPcmToGemini(pendingChunks.shift());
-      }
-    });
-
-    geminiWs.on('message', (raw) => {
-      try {
-        const msg = JSON.parse(raw.toString());
-        const parts = msg?.serverContent?.modelTurn?.parts || [];
-        for (const part of parts) {
-          if (part.inlineData?.data) {
-            audioOutChunks.push(Buffer.from(part.inlineData.data, 'base64'));
-          }
-        }
-        if (msg?.serverContent?.turnComplete && audioOutChunks.length > 0) {
-          const wavBase64 = pcmToWavBase64(audioOutChunks, 24000);
-          audioOutChunks = [];
-          const payload = { audioBase64: wavBase64, mode: currentMode };
-          if (isSelfTest) {
-            socket.emit('translated-audio', payload);
-          } else if (currentRoom) {
-            socket.to(currentRoom).emit('translated-audio', payload);
-          }
-        }
-      } catch (e) {
-        console.error('Parse error:', e.message);
-      }
-    });
-
-    geminiWs.on('error', (err) => {
-      console.error('Gemini WS Error:', err.message);
-      socket.emit('status-error', 'সার্ভার সংযোগে সমস্যা: ' + err.message);
-    });
+  socket.on('update-settings', ({ room, myLang, selfTest }) => {
+    if (socket.data.room) socket.leave(socket.data.room);
+    socket.data.room = room || 'love-room-1';
+    socket.data.myLang = myLang || 'bn';
+    socket.data.selfTest = !!selfTest;
+    socket.join(socket.data.room);
   });
 
-  socket.on('pcm-chunk', ({ pcmBase64, mode }) => {
-    currentMode = mode || 'call';
-    if (!geminiWs) return;
-    if (geminiWs.readyState === WebSocket.OPEN) {
-      sendPcmToGemini(pcmBase64);
-    } else if (geminiWs.readyState === WebSocket.CONNECTING) {
-      pendingChunks.push(pcmBase64);
+  // ১. টেক্সট মেসেজ অনুবাদ ও পাঠানো
+  socket.on('send-text', async ({ text }) => {
+    try {
+      const sourceLang = socket.data.myLang;
+      const targetLang = sourceLang === 'bn' ? 'uz' : 'bn';
+      const translatedText = await translateText(text, sourceLang, targetLang);
+      if (!translatedText) return;
+
+      const audioBase64 = await textToSpeechBase64(translatedText, targetLang);
+      const payload = {
+        mode: 'text',
+        originalText: text,
+        translatedText,
+        targetLang,
+        audioBase64
+      };
+
+      if (socket.data.selfTest) {
+        socket.emit('receive-message', payload);
+      } else {
+        socket.to(socket.data.room).emit('receive-message', payload);
+        socket.emit('sent-confirm', payload);
+      }
+    } catch (err) {
+      socket.emit('status-error', 'API Error: ' + err.message);
     }
   });
 
-  socket.on('flush-voice', () => {
-    if (geminiWs && geminiWs.readyState === WebSocket.OPEN) {
-      geminiWs.send(JSON.stringify({ clientContent: { turnComplete: true } }));
-    }
-  });
+  // ২. ভয়েস মেসেজ ও লাইভ কল অনুবাদ ও পাঠানো
+  socket.on('send-audio', async ({ audioBase64, mimeType, mode }) => {
+    try {
+      const sourceLang = socket.data.myLang;
+      const targetLang = sourceLang === 'bn' ? 'uz' : 'bn';
+      const translatedText = await translateAudio(audioBase64, mimeType, sourceLang, targetLang);
 
-  socket.on('disconnect', () => {
-    if (geminiWs) geminiWs.close();
+      if (!translatedText || translatedText.toUpperCase().includes('SILENT')) {
+        socket.emit('status-info', 'No speech detected. Speak clearly and try again.');
+        return;
+      }
+
+      const outAudioBase64 = await textToSpeechBase64(translatedText, targetLang);
+      const payload = {
+        mode,
+        originalText: mode === 'call' ? '(Live Voice)' : '(Voice Message)',
+        translatedText,
+        targetLang,
+        audioBase64: outAudioBase64
+      };
+
+      if (socket.data.selfTest) {
+        socket.emit('receive-message', payload);
+      } else {
+        socket.to(socket.data.room).emit('receive-message', payload);
+        socket.emit('sent-confirm', payload);
+      }
+    } catch (err) {
+      socket.emit('status-error', 'API Error: ' + err.message);
+    }
   });
 });
 
