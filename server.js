@@ -108,7 +108,7 @@ async function textToSpeechBase64(text, lang) {
 io.on('connection', (socket) => {
   socket.data.room = 'love-room-1';
   socket.data.myLang = 'bn';
-  socket.data.selfTest = true;
+  socket.data.selfTest = false;
   socket.join('love-room-1');
 
   socket.on('update-settings', ({ room, myLang, selfTest }) => {
