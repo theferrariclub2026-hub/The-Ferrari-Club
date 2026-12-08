@@ -8,7 +8,7 @@ const server = http.createServer(app);
 const io = new Server(server, { maxHttpBufferSize: 1e7 });
 
 const API_KEY = process.env.GEMINI_API_KEY;
-const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${API_KEY}`;
+const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${API_KEY}`;
 
 app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'index.html'));
@@ -18,7 +18,6 @@ function getLangName(code) {
   return code === 'uz' ? 'Uzbek' : 'Bengali';
 }
 
-// টেক্সট অনুবাদ
 async function translateText(text, sourceLang, targetLang) {
   const srcName = getLangName(sourceLang);
   const tgtName = getLangName(targetLang);
@@ -40,7 +39,6 @@ async function translateText(text, sourceLang, targetLang) {
   return data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
 }
 
-// ভয়েস অডিও থেকে অনুবাদ
 async function translateAudio(audioBase64, mimeType, sourceLang, targetLang) {
   const srcName = getLangName(sourceLang);
   const tgtName = getLangName(targetLang);
@@ -70,7 +68,6 @@ async function translateAudio(audioBase64, mimeType, sourceLang, targetLang) {
   return data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
 }
 
-// অনুবাদ করা টেক্সটকে ভয়েসে (MP3) রূপান্তর
 async function textToSpeechBase64(text, lang) {
   try {
     const cleanText = text.replace(/[*_#`]/g, '').trim();
@@ -122,7 +119,6 @@ io.on('connection', (socket) => {
     socket.join(socket.data.room);
   });
 
-  // ১. টেক্সট মেসেজ অনুবাদ ও পাঠানো
   socket.on('send-text', async ({ text }) => {
     try {
       const sourceLang = socket.data.myLang;
@@ -150,7 +146,6 @@ io.on('connection', (socket) => {
     }
   });
 
-  // ২. ভয়েস মেসেজ ও লাইভ কল অনুবাদ ও পাঠানো
   socket.on('send-audio', async ({ audioBase64, mimeType, mode }) => {
     try {
       const sourceLang = socket.data.myLang;
