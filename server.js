@@ -19,88 +19,63 @@ function getLangName(code) {
 }
 
 async function translateText(text, sourceLang, targetLang) {
-  const srcName = getLangName(sourceLang);
-  const tgtName = getLangName(targetLang);
-
   const res = await fetch(GEMINI_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       contents: [{
         parts: [{
-          text: `Translate the following ${srcName} message into natural, conversational ${tgtName}. Return ONLY the ${tgtName} translation, nothing else:\n\n${text}`
+          text: `Translate the following ${getLangName(sourceLang)} message into natural ${getLangName(targetLang)}. Return ONLY the translation:\n\n${text}`
         }]
       }]
     })
   });
-
   const data = await res.json();
   if (data.error) throw new Error(data.error.message);
   return data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
 }
 
 async function translateAudio(audioBase64, mimeType, sourceLang, targetLang) {
-  const srcName = getLangName(sourceLang);
-  const tgtName = getLangName(targetLang);
-
   const res = await fetch(GEMINI_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       contents: [{
         parts: [
-          {
-            text: `Listen to this ${srcName} audio. If it is silent, noise, or no clear words are spoken, reply ONLY with the word SILENT. Otherwise, translate what was spoken directly into natural ${tgtName}. Return ONLY the ${tgtName} translation text, nothing else.`
-          },
-          {
-            inlineData: {
-              mimeType: mimeType || 'audio/webm',
-              data: audioBase64
-            }
-          }
+          { text: `Listen to this ${getLangName(sourceLang)} audio. If silent/noise, reply ONLY: SILENT. Otherwise translate directly into natural ${getLangName(targetLang)}. Return ONLY the translation.` },
+          { inlineData: { mimeType: mimeType || 'audio/webm', data: audioBase64 } }
         ]
       }]
     })
   });
-
   const data = await res.json();
   if (data.error) throw new Error(data.error.message);
   return data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
 }
 
+// নির্ভরযোগ্য সার্ভার সাইড ভয়েস জেনারেটর (Telegram WebView-তে কাজ করার জন্য)
 async function textToSpeechBase64(text, lang) {
   try {
-    const cleanText = text.replace(/[*_#`]/g, '').trim();
-    if (!cleanText) return null;
+    const clean = text.replace(/[*_#`]/g, '').trim().slice(0, 180);
+    if (!clean) return null;
 
-    const chunks = [];
-    let remaining = cleanText;
-    while (remaining.length > 0) {
-      if (remaining.length <= 180) {
-        chunks.push(remaining);
-        break;
-      }
-      let idx = remaining.lastIndexOf(' ', 180);
-      if (idx <= 0) idx = 180;
-      chunks.push(remaining.slice(0, idx));
-      remaining = remaining.slice(idx).trim();
+    // ১ম চেষ্টা: VoiceRSS / Google GTX এন্ডপয়েন্ট
+    const url1 = `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=gtx&tl=${lang}&q=${encodeURIComponent(clean)}`;
+    const r1 = await fetch(url1, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' } });
+    if (r1.ok) {
+      const buf = Buffer.from(await r1.arrayBuffer());
+      if (buf.length > 500) return buf.toString('base64');
     }
 
-    const buffers = [];
-    for (const chunk of chunks) {
-      const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(chunk)}&tl=${lang}&client=tw-ob`;
-      const response = await fetch(ttsUrl, {
-        headers: { 'User-Agent': 'Mozilla/5.0' }
-      });
-      if (response.ok) {
-        const arrayBuf = await response.arrayBuffer();
-        buffers.push(Buffer.from(arrayBuf));
-      }
+    // ২য় চেষ্টা: ব্যাকআপ এন্ডপয়েন্ট
+    const url2 = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${lang}&q=${encodeURIComponent(clean)}`;
+    const r2 = await fetch(url2, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+    if (r2.ok) {
+      const buf = Buffer.from(await r2.arrayBuffer());
+      if (buf.length > 500) return buf.toString('base64');
     }
-    if (buffers.length === 0) return null;
-    return Buffer.concat(buffers).toString('base64');
+    return null;
   } catch (e) {
-    console.error('TTS error:', e.message);
     return null;
   }
 }
@@ -125,19 +100,10 @@ io.on('connection', (socket) => {
       const targetLang = sourceLang === 'bn' ? 'uz' : 'bn';
       const translatedText = await translateText(text, sourceLang, targetLang);
       if (!translatedText) return;
-
       const audioBase64 = await textToSpeechBase64(translatedText, targetLang);
-      const payload = {
-        mode: 'text',
-        originalText: text,
-        translatedText,
-        targetLang,
-        audioBase64
-      };
-
-      if (socket.data.selfTest) {
-        socket.emit('receive-message', payload);
-      } else {
+      const payload = { mode: 'text', originalText: text, translatedText, targetLang, audioBase64 };
+      if (socket.data.selfTest) socket.emit('receive-message', payload);
+      else {
         socket.to(socket.data.room).emit('receive-message', payload);
         socket.emit('sent-confirm', payload);
       }
@@ -151,12 +117,10 @@ io.on('connection', (socket) => {
       const sourceLang = socket.data.myLang;
       const targetLang = sourceLang === 'bn' ? 'uz' : 'bn';
       const translatedText = await translateAudio(audioBase64, mimeType, sourceLang, targetLang);
-
       if (!translatedText || translatedText.toUpperCase().includes('SILENT')) {
-        socket.emit('status-info', 'No speech detected. Speak clearly and try again.');
+        socket.emit('status-info', 'No speech detected.');
         return;
       }
-
       const outAudioBase64 = await textToSpeechBase64(translatedText, targetLang);
       const payload = {
         mode,
@@ -165,10 +129,8 @@ io.on('connection', (socket) => {
         targetLang,
         audioBase64: outAudioBase64
       };
-
-      if (socket.data.selfTest) {
-        socket.emit('receive-message', payload);
-      } else {
+      if (socket.data.selfTest) socket.emit('receive-message', payload);
+      else {
         socket.to(socket.data.room).emit('receive-message', payload);
         socket.emit('sent-confirm', payload);
       }
