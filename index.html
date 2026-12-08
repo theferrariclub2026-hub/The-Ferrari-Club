@@ -12,17 +12,16 @@
       background: #0f172a;
       color: #f8fafc;
       display: flex;
-      flex-direction: column;
       align-items: center;
       justify-content: center;
       min-height: 100vh;
       margin: 0;
-      padding: 20px;
+      padding: 16px;
       text-align: center;
     }
     .card {
       background: #1e293b;
-      padding: 25px;
+      padding: 24px;
       border-radius: 20px;
       width: 100%;
       max-width: 380px;
@@ -32,17 +31,18 @@
     select, input, button {
       width: 100%;
       padding: 14px;
-      margin: 10px 0;
+      margin: 8px 0;
       border-radius: 12px;
       border: none;
       font-size: 16px;
+      box-sizing: border-box;
     }
     select, input { background: #334155; color: white; }
     .btn-call { background: #22c55e; color: white; font-weight: bold; cursor: pointer; }
     .btn-end { background: #ef4444; color: white; font-weight: bold; cursor: pointer; display: none; }
     .btn-voice { background: #3b82f6; color: white; font-weight: bold; cursor: pointer; user-select: none; }
-    .btn-voice:active { background: #1d4ed8; transform: scale(0.98); }
-    .status { font-size: 14px; color: #94a3b8; margin-top: 10px; }
+    .btn-voice:active { background: #1d4ed8; }
+    .status { font-size: 14px; color: #94a3b8; margin-top: 12px; }
   </style>
 </head>
 <body>
@@ -50,7 +50,6 @@
     <h2>Bangla ↔ Uzbek</h2>
     <p id="userGreeting">স্বাগতম!</p>
 
-    <label>আপনার ভাষা নির্বাচন করুন:</label>
     <select id="myLang">
       <option value="bn">বাংলা (আমি বাংলায় বলব → সে উজবেক শুনবে)</option>
       <option value="uz">O'zbek (Men o'zbekcha gapiraman → U bengalcha eshitadi)</option>
@@ -61,7 +60,7 @@
     <button id="startCallBtn" class="btn-call">📞 লাইভ অডিও কল শুরু করুন</button>
     <button id="endCallBtn" class="btn-end">❌ কল কাটুন</button>
 
-    <hr style="border-color: #334155; margin: 18px 0;">
+    <hr style="border-color: #334155; margin: 16px 0;">
 
     <button id="voiceMsgBtn" class="btn-voice">🎙️ চেপে ধরে ভয়েস মেসেজ পাঠান</button>
 
@@ -81,103 +80,103 @@
     const endCallBtn = document.getElementById('endCallBtn');
     const voiceMsgBtn = document.getElementById('voiceMsgBtn');
 
-    let mediaRecorder;
-    let isCallActive = false;
-    let audioChunks = [];
+    let audioCtx, processor, micStream;
+    let activeMode = null;
+    const audioQueue = [];
+    let isPlaying = false;
 
-    function joinRoom() {
+    function connectSession() {
       const room = document.getElementById('roomCode').value.trim();
-      socket.emit('join-room', room);
+      const myLang = document.getElementById('myLang').value;
+      const targetLang = myLang === 'bn' ? 'uz' : 'bn';
+      socket.emit('join-room', { room, targetLang });
     }
 
-    // ১. লাইভ অডিও কল (প্রতি ৩ সেকেন্ড পরপর রিয়েল-টাইম অডিও স্ট্রিম ও অনুবাদ)
+    async function startMicStreaming(mode) {
+      connectSession();
+      activeMode = mode;
+      micStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      });
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+      const source = audioCtx.createMediaStreamSource(micStream);
+      processor = audioCtx.createScriptProcessor(4096, 1, 1);
+
+      processor.onaudioprocess = (e) => {
+        if (!activeMode) return;
+        const floatData = e.inputBuffer.getChannelData(0);
+        const pcm16 = new Int16Array(floatData.length);
+        for (let i = 0; i < floatData.length; i++) {
+          const s = Math.max(-1, Math.min(1, floatData[i]));
+          pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+        }
+        const bytes = new Uint8Array(pcm16.buffer);
+        let binary = '';
+        for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+        socket.emit('pcm-chunk', { pcmBase64: btoa(binary), mode: activeMode });
+      };
+
+      source.connect(processor);
+      processor.connect(audioCtx.destination);
+    }
+
+    function stopMicStreaming(flush = false) {
+      activeMode = null;
+      if (processor) processor.disconnect();
+      if (audioCtx) audioCtx.close();
+      if (micStream) micStream.getTracks().forEach(t => t.stop());
+      if (flush) socket.emit('flush-voice');
+    }
+
     startCallBtn.onclick = async () => {
-      joinRoom();
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      isCallActive = true;
+      await startMicStreaming('call');
       startCallBtn.style.display = 'none';
       endCallBtn.style.display = 'block';
       statusText.innerText = "🔴 লাইভ কল চলছে... কথা বলুন";
-
-      function recordChunk() {
-        if (!isCallActive) {
-          stream.getTracks().forEach(t => t.stop());
-          return;
-        }
-        const recorder = new MediaRecorder(stream);
-        const chunks = [];
-        recorder.ondataavailable = e => chunks.push(e.data);
-        recorder.onstop = () => {
-          const blob = new Blob(chunks, { type: 'audio/webm' });
-          sendAudioToServer(blob, 'call');
-          if (isCallActive) recordChunk();
-        };
-        recorder.start();
-        setTimeout(() => { if (recorder.state === 'recording') recorder.stop(); }, 3500);
-      }
-      recordChunk();
     };
 
     endCallBtn.onclick = () => {
-      isCallActive = false;
+      stopMicStreaming(false);
       startCallBtn.style.display = 'block';
       endCallBtn.style.display = 'none';
       statusText.innerText = "কল শেষ হয়েছে";
     };
 
-    // ২. ভয়েস মেসেজ (চেপে ধরে কথা বলুন, ছেড়ে দিলে অনুবাদ হয়ে চলে যাবে)
-    async function startVoiceMsg() {
-      joinRoom();
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      audioChunks = [];
-      mediaRecorder = new MediaRecorder(stream);
-      mediaRecorder.ondataavailable = e => audioChunks.push(e.data);
-      mediaRecorder.onstop = () => {
-        const blob = new Blob(audioChunks, { type: 'audio/webm' });
-        sendAudioToServer(blob, 'voice_msg');
-        stream.getTracks().forEach(t => t.stop());
-      };
-      mediaRecorder.start();
+    voiceMsgBtn.addEventListener('mousedown', async () => {
+      await startMicStreaming('voice_msg');
       statusText.innerText = "🎙️ ভয়েস রেকর্ড হচ্ছে... ছেড়ে দিলে পাঠাবে";
-    }
+    });
+    voiceMsgBtn.addEventListener('mouseup', () => {
+      stopMicStreaming(true);
+      statusText.innerText = "⏳ অনুবাদ করে পাঠানো হচ্ছে...";
+    });
+    voiceMsgBtn.addEventListener('touchstart', async (e) => {
+      e.preventDefault();
+      await startMicStreaming('voice_msg');
+      statusText.innerText = "🎙️ ভয়েস রেকর্ড হচ্ছে... ছেড়ে দিলে পাঠাবে";
+    });
+    voiceMsgBtn.addEventListener('touchend', (e) => {
+      e.preventDefault();
+      stopMicStreaming(true);
+      statusText.innerText = "⏳ অনুবাদ করে পাঠানো হচ্ছে...";
+    });
 
-    function stopVoiceMsg() {
-      if (mediaRecorder && mediaRecorder.state === 'recording') {
-        mediaRecorder.stop();
-        statusText.innerText = "⏳ অনুবাদ করে পাঠানো হচ্ছে...";
-      }
-    }
-
-    voiceMsgBtn.addEventListener('mousedown', startVoiceMsg);
-    voiceMsgBtn.addEventListener('mouseup', stopVoiceMsg);
-    voiceMsgBtn.addEventListener('touchstart', (e) => { e.preventDefault(); startVoiceMsg(); });
-    voiceMsgBtn.addEventListener('touchend', (e) => { e.preventDefault(); stopVoiceMsg(); });
-
-    // সার্ভারে অডিও পাঠানো
-    function sendAudioToServer(blob, mode) {
-      const reader = new FileReader();
-      reader.readAsDataURL(blob);
-      reader.onloadend = () => {
-        const base64Audio = reader.result.split(',')[1];
-        const myLang = document.getElementById('myLang').value;
-        const targetLang = myLang === 'bn' ? 'uz' : 'bn';
-        const room = document.getElementById('roomCode').value.trim();
-
-        socket.emit('translate-audio', {
-          room,
-          audioBase64: base64Audio,
-          sourceLang: myLang,
-          targetLang,
-          mode
-        });
+    function playNextAudio() {
+      if (isPlaying || audioQueue.length === 0) return;
+      isPlaying = true;
+      const item = audioQueue.shift();
+      statusText.innerText = item.mode === 'voice_msg' ? "📩 নতুন ভয়েস মেসেজ বাজছে..." : "🔊 অপর পাশ থেকে কথা বলছে...";
+      const audio = new Audio("data:audio/wav;base64," + item.audioBase64);
+      audio.onended = () => {
+        isPlaying = false;
+        playNextAudio();
       };
+      audio.play().catch(() => { isPlaying = false; });
     }
 
-    // অপর পাশ থেকে অনুবাদ করা অডিও রিসিভ করে বাজানো
     socket.on('translated-audio', (data) => {
-      statusText.innerText = data.mode === 'voice_msg' ? "📩 নতুন ভয়েস মেসেজ এসেছে!" : "🔊 অপর পাশ থেকে কথা বলছে...";
-      const audio = new Audio("data:audio/wav;base64," + data.audioBase64);
-      audio.play();
+      audioQueue.push(data);
+      playNextAudio();
     });
   </script>
 </body>
