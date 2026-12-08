@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="bn">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Bangla ↔ Uzbek Voice Call</title>
+  <title>Bangla ↔ Uzbek Translator</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
   <style>
@@ -11,30 +11,28 @@
       font-family: 'Segoe UI', sans-serif;
       background: #0f172a;
       color: #f8fafc;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      min-height: 100vh;
       margin: 0;
-      padding: 16px;
-      text-align: center;
+      padding: 12px;
+      display: flex;
+      justify-content: center;
     }
-    .card {
+    .app {
       background: #1e293b;
-      padding: 22px;
-      border-radius: 20px;
+      padding: 18px;
+      border-radius: 18px;
       width: 100%;
-      max-width: 380px;
+      max-width: 420px;
       box-shadow: 0 10px 25px rgba(0,0,0,0.4);
     }
-    h2 { margin-top: 0; color: #38bdf8; }
+    h2 { margin: 0 0 12px; text-align: center; color: #38bdf8; font-size: 20px; }
+    label { font-size: 12px; color: #94a3b8; display: block; margin-top: 8px; }
     select, input, button {
       width: 100%;
-      padding: 14px;
-      margin: 8px 0;
-      border-radius: 12px;
+      padding: 12px;
+      margin: 6px 0;
+      border-radius: 10px;
       border: none;
-      font-size: 15px;
+      font-size: 14px;
       box-sizing: border-box;
     }
     select, input { background: #334155; color: white; }
@@ -43,172 +41,247 @@
     .btn-end { background: #ef4444; color: white; font-weight: bold; cursor: pointer; display: none; }
     .btn-voice { background: #3b82f6; color: white; font-weight: bold; cursor: pointer; user-select: none; }
     .btn-voice:active { background: #1d4ed8; }
-    .test-box {
-      background: #0f172a;
-      padding: 10px;
-      border-radius: 10px;
-      margin: 8px 0;
-      font-size: 14px;
+    .test-row {
       display: flex;
       align-items: center;
-      justify-content: center;
       gap: 8px;
+      background: #0f172a;
+      padding: 8px 12px;
+      border-radius: 10px;
+      margin: 6px 0;
+      font-size: 13px;
     }
-    .test-box input { width: auto; margin: 0; }
-    .status { font-size: 14px; color: #38bdf8; margin-top: 12px; font-weight: 500; }
+    .test-row input { width: auto; margin: 0; }
+    .chat-box {
+      background: #0f172a;
+      height: 170px;
+      overflow-y: auto;
+      border-radius: 12px;
+      padding: 10px;
+      margin: 10px 0;
+      font-size: 14px;
+      text-align: left;
+    }
+    .msg {
+      background: #334155;
+      padding: 8px 10px;
+      border-radius: 10px;
+      margin-bottom: 8px;
+    }
+    .msg small { color: #94a3b8; display: block; font-size: 11px; }
+    .text-row { display: flex; gap: 6px; }
+    .text-row input { flex: 1; margin: 0; }
+    .text-row button { width: 80px; margin: 0; background: #0ea5e9; color: white; font-weight: bold; cursor: pointer; }
+    .status {
+      text-align: center;
+      font-size: 13px;
+      color: #38bdf8;
+      margin-top: 8px;
+      min-height: 18px;
+    }
   </style>
 </head>
 <body>
-  <div class="card">
-    <h2>Bangla ↔ Uzbek</h2>
+  <div class="app">
+    <h2>Bangla ↔ Uzbek Live Translator</h2>
 
-    <button id="enableMicBtn" class="btn-mic">🔓 ১. প্রথমে মাইক্রোফোন চালু করুন</button>
+    <button id="enableMicBtn" class="btn-mic">1. Allow Microphone Access</button>
 
+    <label>Select Your Language:</label>
     <select id="myLang">
-      <option value="bn">বাংলা (আমি বাংলায় বলব → উজবেক হবে)</option>
-      <option value="uz">O'zbek (Men o'zbekcha gapiraman → Bengalcha)</option>
+      <option value="bn">Bengali (I speak/type Bengali → Uzbek)</option>
+      <option value="uz">Uzbek (I speak/type Uzbek → Bengali)</option>
     </select>
 
-    <input type="text" id="roomCode" value="love-room-1" placeholder="রুম কোড" />
+    <label>Room Code (Must be same for both):</label>
+    <input type="text" id="roomCode" value="love-room-1" placeholder="Enter room code" />
 
-    <div class="test-box">
+    <div class="test-row">
       <input type="checkbox" id="selfTestCheck" checked />
-      <label for="selfTestCheck">🧪 নিজে টেস্ট করুন (অনুবাদ নিজের ফোনে শুনুন)</label>
+      <label for="selfTestCheck" style="margin:0; color:#e2e8f0;">Self-Test Mode (Hear & see your own translation)</label>
     </div>
 
-    <button id="startCallBtn" class="btn-call">📞 লাইভ অডিও কল শুরু করুন</button>
-    <button id="endCallBtn" class="btn-end">❌ কল কাটুন</button>
+    <button id="startCallBtn" class="btn-call">Start Live Audio Call</button>
+    <button id="endCallBtn" class="btn-end">End Live Audio Call</button>
 
-    <hr style="border-color: #334155; margin: 14px 0;">
+    <button id="voiceMsgBtn" class="btn-voice">Hold to Send Voice Message</button>
 
-    <button id="voiceMsgBtn" class="btn-voice">🎙️ চেপে ধরে ভয়েস মেসেজ পাঠান</button>
+    <div class="chat-box" id="chatBox">
+      <div style="color:#64748b; text-align:center; margin-top:60px;">Translated messages will appear here...</div>
+    </div>
 
-    <div class="status" id="statusText">ওপরের হলুদ বাটনে চাপ দিয়ে মাইক্রোফোন Allow করুন</div>
+    <div class="text-row">
+      <input type="text" id="textInput" placeholder="Type message in Bengali or Uzbek..." />
+      <button id="sendTextBtn">Send</button>
+    </div>
+
+    <div class="status" id="statusText">Ready. Tap "1. Allow Microphone Access" for voice/call.</div>
   </div>
 
   <script>
-    const tg = window.Telegram.WebApp;
-    tg.expand();
+    if (window.Telegram?.WebApp) window.Telegram.WebApp.expand();
 
     const socket = io();
     const statusText = document.getElementById('statusText');
+    const chatBox = document.getElementById('chatBox');
     const enableMicBtn = document.getElementById('enableMicBtn');
     const startCallBtn = document.getElementById('startCallBtn');
     const endCallBtn = document.getElementById('endCallBtn');
     const voiceMsgBtn = document.getElementById('voiceMsgBtn');
+    const textInput = document.getElementById('textInput');
+    const sendTextBtn = document.getElementById('sendTextBtn');
 
-    let audioCtx, processor, micStream;
-    let activeMode = null;
-    const audioQueue = [];
-    let isPlaying = false;
+    let micStream = null;
+    let voiceRecorder = null;
+    let voiceChunks = [];
+    let isCallActive = false;
+    let firstMsg = true;
 
-    // ১. আলাদাভাবে মাইক্রোফোন পারমিশন ও স্ট্রিম চালু রাখা
+    function syncSettings() {
+      socket.emit('update-settings', {
+        room: document.getElementById('roomCode').value.trim(),
+        myLang: document.getElementById('myLang').value,
+        selfTest: document.getElementById('selfTestCheck').checked
+      });
+    }
+
+    document.getElementById('myLang').onchange = syncSettings;
+    document.getElementById('roomCode').onchange = syncSettings;
+    document.getElementById('selfTestCheck').onchange = syncSettings;
+    socket.on('connect', syncSettings);
+
+    function addChatMessage(title, original, translated, audioBase64) {
+      if (firstMsg) { chatBox.innerHTML = ''; firstMsg = false; }
+      const div = document.createElement('div');
+      div.className = 'msg';
+      div.innerHTML = `<small>${title}: ${original}</small><strong>${translated}</strong>`;
+      if (audioBase64) {
+        const playBtn = document.createElement('button');
+        playBtn.innerText = '🔊 Play Voice';
+        playBtn.style.cssText = 'padding:5px 10px; margin-top:5px; width:auto; font-size:12px; background:#22c55e; color:white; cursor:pointer;';
+        playBtn.onclick = () => new Audio('data:audio/mp3;base64,' + audioBase64).play();
+        div.appendChild(document.createElement('br'));
+        div.appendChild(playBtn);
+      }
+      chatBox.appendChild(div);
+      chatBox.scrollTop = chatBox.scrollHeight;
+    }
+
+    // 1. Allow Microphone
     enableMicBtn.onclick = async () => {
       try {
-        if (!micStream) {
-          micStream = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-          });
-          audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
-          const source = audioCtx.createMediaStreamSource(micStream);
-          processor = audioCtx.createScriptProcessor(4096, 1, 1);
-
-          processor.onaudioprocess = (e) => {
-            if (!activeMode) return;
-            const floatData = e.inputBuffer.getChannelData(0);
-            const pcm16 = new Int16Array(floatData.length);
-            for (let i = 0; i < floatData.length; i++) {
-              const s = Math.max(-1, Math.min(1, floatData[i]));
-              pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
-            }
-            const bytes = new Uint8Array(pcm16.buffer);
-            let binary = '';
-            for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
-            socket.emit('pcm-chunk', { pcmBase64: btoa(binary), mode: activeMode });
-          };
-
-          source.connect(processor);
-          processor.connect(audioCtx.destination);
-        }
-        if (audioCtx.state === 'suspended') await audioCtx.resume();
+        micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
         enableMicBtn.style.background = '#10b981';
         enableMicBtn.style.color = 'white';
-        enableMicBtn.innerText = '✅ মাইক্রোফোন চালু আছে!';
-        statusText.innerText = 'এখন নিচের বাটন চেপে কথা বলুন';
-      } catch (err) {
-        statusText.innerText = '❌ মাইক্রোফোন ব্লক করা! ওপরের ⋮ মেনু থেকে Open in Chrome দিন';
+        enableMicBtn.innerText = 'Microphone Enabled ✓';
+        statusText.innerText = 'Microphone ready! You can now call or send voice.';
+      } catch (e) {
+        statusText.innerText = 'Mic blocked! Tap top-right menu (⋮) -> Open in Chrome.';
       }
     };
 
-    function connectSession() {
-      const room = document.getElementById('roomCode').value.trim();
-      const myLang = document.getElementById('myLang').value;
-      const targetLang = myLang === 'bn' ? 'uz' : 'bn';
-      const selfTest = document.getElementById('selfTestCheck').checked;
-      socket.emit('join-room', { room, targetLang, selfTest });
+    // 2. Send Text Message
+    function sendText() {
+      const text = textInput.value.trim();
+      if (!text) return;
+      syncSettings();
+      textInput.value = '';
+      statusText.innerText = 'Translating text...';
+      socket.emit('send-text', { text });
+    }
+    sendTextBtn.onclick = sendText;
+    textInput.addEventListener('keypress', (e) => { if (e.key === 'Enter') sendText(); });
+
+    // Send audio blob helper
+    function sendAudioBlob(blob, mode) {
+      if (blob.size < 1000) return;
+      const reader = new FileReader();
+      reader.readAsDataURL(blob);
+      reader.onloadend = () => {
+        const base64 = reader.result.split(',')[1];
+        socket.emit('send-audio', { audioBase64: base64, mimeType: blob.type || 'audio/webm', mode });
+      };
     }
 
+    // 3. Hold to Send Voice Message
+    async function startVoiceMsg() {
+      if (!micStream) {
+        statusText.innerText = 'Tap "1. Allow Microphone Access" first!';
+        return;
+      }
+      syncSettings();
+      voiceChunks = [];
+      voiceRecorder = new MediaRecorder(micStream);
+      voiceRecorder.ondataavailable = (e) => { if (e.data.size > 0) voiceChunks.push(e.data); };
+      voiceRecorder.onstop = () => {
+        const blob = new Blob(voiceChunks, { type: voiceRecorder.mimeType });
+        sendAudioBlob(blob, 'voice');
+      };
+      voiceRecorder.start();
+      statusText.innerText = 'Recording voice... Release to send';
+    }
+
+    function stopVoiceMsg() {
+      if (voiceRecorder && voiceRecorder.state === 'recording') {
+        voiceRecorder.stop();
+        statusText.innerText = 'Translating voice...';
+      }
+    }
+
+    voiceMsgBtn.addEventListener('mousedown', startVoiceMsg);
+    voiceMsgBtn.addEventListener('mouseup', stopVoiceMsg);
+    voiceMsgBtn.addEventListener('touchstart', (e) => { e.preventDefault(); startVoiceMsg(); });
+    voiceMsgBtn.addEventListener('touchend', (e) => { e.preventDefault(); stopVoiceMsg(); });
+
+    // 4. Live Audio Call
     startCallBtn.onclick = async () => {
       if (!micStream) await enableMicBtn.onclick();
-      connectSession();
-      activeMode = 'call';
+      if (!micStream) return;
+      syncSettings();
+      isCallActive = true;
       startCallBtn.style.display = 'none';
       endCallBtn.style.display = 'block';
-      statusText.innerText = '🔴 লাইভ কল চলছে... কথা বলুন';
+      statusText.innerText = 'Live Call Active... Speak now';
+
+      function recordLoop() {
+        if (!isCallActive) return;
+        const rec = new MediaRecorder(micStream);
+        const chunks = [];
+        rec.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+        rec.onstop = () => {
+          const blob = new Blob(chunks, { type: rec.mimeType });
+          sendAudioBlob(blob, 'call');
+          if (isCallActive) recordLoop();
+        };
+        rec.start();
+        setTimeout(() => { if (rec.state === 'recording') rec.stop(); }, 3500);
+      }
+      recordLoop();
     };
 
     endCallBtn.onclick = () => {
-      activeMode = null;
+      isCallActive = false;
       startCallBtn.style.display = 'block';
       endCallBtn.style.display = 'none';
-      statusText.innerText = 'কল শেষ হয়েছে';
+      statusText.innerText = 'Call ended.';
     };
 
-    function startVoice() {
-      if (!micStream) {
-        statusText.innerText = '⚠️ আগে ওপরের হলুদ বাটনে চাপ দিয়ে মাইক্রোফোন চালু করুন!';
-        return;
+    // Receive Translated Message & Auto-Play Voice
+    socket.on('receive-message', (data) => {
+      statusText.innerText = 'Translated & Received!';
+      addChatMessage('Received', data.originalText, data.translatedText, data.audioBase64);
+      if (data.audioBase64) {
+        new Audio('data:audio/mp3;base64,' + data.audioBase64).play().catch(() => {});
       }
-      connectSession();
-      activeMode = 'voice_msg';
-      statusText.innerText = '🎙️ রেকর্ড হচ্ছে... কথা বলে ছেড়ে দিন';
-    }
-
-    function stopVoice() {
-      if (activeMode === 'voice_msg') {
-        activeMode = null;
-        socket.emit('flush-voice');
-        statusText.innerText = '⏳ অনুবাদ হচ্ছে...';
-      }
-    }
-
-    voiceMsgBtn.addEventListener('mousedown', startVoice);
-    voiceMsgBtn.addEventListener('mouseup', stopVoice);
-    voiceMsgBtn.addEventListener('touchstart', (e) => { e.preventDefault(); startVoice(); });
-    voiceMsgBtn.addEventListener('touchend', (e) => { e.preventDefault(); stopVoice(); });
-
-    function playNextAudio() {
-      if (isPlaying || audioQueue.length === 0) return;
-      isPlaying = true;
-      const item = audioQueue.shift();
-      statusText.innerText = '🔊 অনুবাদ করা ভয়েস বাজছে...';
-      const audio = new Audio('data:audio/wav;base64,' + item.audioBase64);
-      audio.onended = () => {
-        isPlaying = false;
-        statusText.innerText = '✅ অনুবাদ সম্পন্ন!';
-        playNextAudio();
-      };
-      audio.play().catch(() => { isPlaying = false; });
-    }
-
-    socket.on('translated-audio', (data) => {
-      audioQueue.push(data);
-      playNextAudio();
     });
 
-    socket.on('status-error', (msg) => {
-      statusText.innerText = msg;
+    socket.on('sent-confirm', (data) => {
+      statusText.innerText = 'Sent & Translated!';
+      addChatMessage('You Sent', data.originalText, data.translatedText, null);
     });
+
+    socket.on('status-info', (msg) => { statusText.innerText = msg; });
+    socket.on('status-error', (msg) => { statusText.innerText = msg; });
   </script>
 </body>
 </html>
