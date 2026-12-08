@@ -38,6 +38,7 @@ io.on('connection', (socket) => {
   let geminiWs = null;
   let currentRoom = null;
   let currentMode = 'call';
+  let isSelfTest = false;
   let audioOutChunks = [];
   let pendingChunks = [];
 
@@ -49,8 +50,9 @@ io.on('connection', (socket) => {
     }));
   }
 
-  socket.on('join-room', ({ room, targetLang }) => {
+  socket.on('join-room', ({ room, targetLang, selfTest }) => {
     currentRoom = room;
+    isSelfTest = !!selfTest;
     socket.join(room);
 
     if (geminiWs) geminiWs.close();
@@ -84,11 +86,11 @@ io.on('connection', (socket) => {
         if (msg?.serverContent?.turnComplete && audioOutChunks.length > 0) {
           const wavBase64 = pcmToWavBase64(audioOutChunks, 24000);
           audioOutChunks = [];
-          if (currentRoom) {
-            socket.to(currentRoom).emit('translated-audio', {
-              audioBase64: wavBase64,
-              mode: currentMode
-            });
+          const payload = { audioBase64: wavBase64, mode: currentMode };
+          if (isSelfTest) {
+            socket.emit('translated-audio', payload);
+          } else if (currentRoom) {
+            socket.to(currentRoom).emit('translated-audio', payload);
           }
         }
       } catch (e) {
@@ -96,7 +98,10 @@ io.on('connection', (socket) => {
       }
     });
 
-    geminiWs.on('error', (err) => console.error('Gemini WS Error:', err.message));
+    geminiWs.on('error', (err) => {
+      console.error('Gemini WS Error:', err.message);
+      socket.emit('status-error', 'সার্ভার সংযোগে সমস্যা: ' + err.message);
+    });
   });
 
   socket.on('pcm-chunk', ({ pcmBase64, mode }) => {
